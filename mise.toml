@@ -10,22 +10,7 @@ node = "24"
 "npm:pnpm" = "11.20.0"
 
 [hooks.postinstall]
-shell = "nu -c"
-run = """
-'#!/bin/sh
-sacho hook-commit-msg "$1"' | save --force .git/hooks/commit-msg
-'#!/bin/sh
-if test "$1" = prepared; then
-  sacho_state=$(git rev-parse --git-path sacho-commit-state) || exit $?
-  if test -f "$sacho_state"; then
-    sacho hook-reference-transaction "$1"
-  fi
-fi' | save --force .git/hooks/reference-transaction
-if $nu.os-info.name != 'windows' {
-  chmod +x .git/hooks/commit-msg .git/hooks/reference-transaction
-}
-sacho init --no-interactive
-"""
+run = "node scripts/install_hooks.ts"
 
 [tasks.deps]
 alias = "install"
