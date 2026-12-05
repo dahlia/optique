@@ -11304,8 +11304,18 @@ describe("branch coverage: facade.ts edge cases", () => {
       });
     }
 
-    for (const wrapper of ["direct", "group", "map", "nonEmpty"] as const) {
-      it(`preserves a custom repetition seed through ${wrapper}`, () => {
+    for (
+      const [wrapper, replaced] of [
+        ["direct", "repetition"],
+        ["group", "repetition"],
+        ["map", "repetition"],
+        ["nonEmpty", "repetition"],
+        ["group", "wrapper"],
+        ["map", "wrapper"],
+        ["nonEmpty", "wrapper"],
+      ] as const
+    ) {
+      it(`preserves a custom ${replaced} seed through ${wrapper}`, () => {
         const id = Symbol();
         const phase2: unknown[] = [];
         const context: SourceContext = {
@@ -11325,8 +11335,9 @@ describe("branch coverage: facade.ts edge cases", () => {
         if (wrapper === "map") branch = map(branch, (tags) => tags);
         if (wrapper === "nonEmpty") branch = nonEmpty(branch);
 
-        const complete = repetition.complete;
-        repetition.complete = (state, exec) => {
+        const target = replaced === "wrapper" ? branch : repetition;
+        const complete = target.complete;
+        target.complete = (state, exec) => {
           const value = getAnnotations(state)?.[id];
           return typeof value === "string"
             ? { success: true, value: [value] }
