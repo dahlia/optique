@@ -79,39 +79,54 @@ const MULTIPLE_NATIVE_APPEND_THRESHOLD = 256;
 // still supply a value from an unstarted state.
 const completesOmittedRepetition = new WeakSet<object>();
 type CompletionParser = { readonly complete: unknown };
+type RepetitionSeedKind = "required" | "optional" | "mapped";
 const repetitionSeedSources = new WeakMap<CompletionParser, {
   readonly complete: unknown;
-  readonly requiresMatch: boolean;
+  readonly kind: RepetitionSeedKind;
   readonly inner?: CompletionParser;
 }>();
 
 function registerRepetitionSeedSource(
   parser: CompletionParser,
-  requiresMatch: boolean,
+  kind: RepetitionSeedKind,
   inner?: CompletionParser,
 ): void {
   repetitionSeedSources.set(parser, {
     complete: parser.complete,
-    requiresMatch,
+    kind,
     inner,
   });
 }
 
-function requiresMatchForSeed(parser: CompletionParser): boolean {
+function getOmittedRepetitionSeedPolicy(
+  parser: CompletionParser,
+): "skip" | "mapped" | undefined {
   let current: CompletionParser | undefined = parser;
   let requiresMatch = false;
+  let hasMapping = false;
   while (current != null) {
     const source = repetitionSeedSources.get(current);
     if (source == null) {
       current = getKnownCompletionDelegate(current);
       continue;
     }
-    if (source.complete !== current.complete) return false;
-    requiresMatch ||= source.requiresMatch;
-    if (source.inner == null) return requiresMatch;
+    if (source.complete !== current.complete) return undefined;
+    if (source.inner == null) {
+      if (source.kind === "required") return "skip";
+      if (requiresMatch) return hasMapping ? "mapped" : "skip";
+      return undefined;
+    }
+    requiresMatch ||= source.kind === "required";
+    hasMapping ||= source.kind === "mapped";
     current = source.inner;
   }
-  return false;
+  return undefined;
+}
+
+function filterEmptyMappedSeed<T>(
+  seed: Phase2Seed<T> | null,
+): Phase2Seed<T> | null {
+  return Array.isArray(seed?.value) && seed.value.length === 0 ? null : seed;
 }
 
 function isTerminalMultipleItemState(state: unknown): boolean {
@@ -1328,10 +1343,36 @@ export function withDefault<
       if (
         isInjectedAnnotationWrapper(state) &&
         isAnnotationWrappedInitialState(state) &&
-        requiresMatchForSeed(parser) &&
         getCompletionKind(state) === "default"
       ) {
-        return wrapForMode(parser.mode, null);
+        const policy = getOmittedRepetitionSeedPolicy(parser);
+        if (policy === "skip") return wrapForMode(parser.mode, null);
+        if (policy === "mapped") {
+          // A zero-minimum repetition can supply [] to map(). Recover
+          // transformed values, and let ordinary completion report its
+          // fallback when the mapper cannot handle the omitted input.
+          return dispatchByMode(
+            parser.mode,
+            () => {
+              try {
+                return filterEmptyMappedSeed(
+                  extractOptionalLikePhase2Seed(syncParser, state, exec),
+                );
+              } catch {
+                return null;
+              }
+            },
+            async () => {
+              try {
+                return filterEmptyMappedSeed(
+                  await extractOptionalLikePhase2Seed(parser, state, exec),
+                );
+              } catch {
+                return null;
+              }
+            },
+          );
+        }
       }
       return extractOptionalLikePhase2Seed(parser, state, exec);
     },
@@ -1838,7 +1879,7 @@ export function map<M extends Mode, T, U, TState>(
   if (completesOmittedRepetition.has(parser)) {
     completesOmittedRepetition.add(mappedParser);
   }
-  registerRepetitionSeedSource(mappedParser, false, parser);
+  registerRepetitionSeedSource(mappedParser, "mapped", parser);
   // map() keeps the inner state unchanged, so preserve its annotation and
   // source traits even though output-dependent hooks are stripped below.
   defineTraits(mappedParser, getTraits(parser));
@@ -3175,7 +3216,7 @@ export function multiple<M extends Mode, TValue, TState>(
       : getPassThroughPriority(parser, item.state, token);
   });
   if (min === 0) completesOmittedRepetition.add(resultParser);
-  registerRepetitionSeedSource(resultParser, min > 0);
+  registerRepetitionSeedSource(resultParser, min > 0 ? "required" : "optional");
   return resultParser;
 }
 
@@ -3356,6 +3397,6 @@ export function nonEmpty<M extends Mode, T, TState>(
     [parser],
     (state, token) => getPassThroughPriority(parser, state, token),
   );
-  registerRepetitionSeedSource(nonEmptyParser, true, parser);
+  registerRepetitionSeedSource(nonEmptyParser, "required", parser);
   return nonEmptyParser;
 }

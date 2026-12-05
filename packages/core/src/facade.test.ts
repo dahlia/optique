@@ -11335,6 +11335,11 @@ describe("branch coverage: facade.ts edge cases", () => {
         if (wrapper === "map") branch = map(branch, (tags) => tags);
         if (wrapper === "nonEmpty") branch = nonEmpty(branch);
 
+        const parser = conditional(
+          fail<string>(),
+          { config: option("--config", string()) },
+          withDefault(branch, throwingFallback),
+        );
         const target = replaced === "wrapper" ? branch : repetition;
         const complete = target.complete;
         target.complete = (state, exec) => {
@@ -11344,11 +11349,6 @@ describe("branch coverage: facade.ts edge cases", () => {
             : complete(state, exec);
         };
 
-        const parser = conditional(
-          fail<string>(),
-          { config: option("--config", string()) },
-          withDefault(branch, throwingFallback),
-        );
         assert.throws(
           () =>
             runWithSync(parser, "test", [context], {
@@ -11360,6 +11360,55 @@ describe("branch coverage: facade.ts edge cases", () => {
         );
         assert.deepEqual(phase2, [[undefined, ["east"]]]);
       });
+    }
+
+    for (const valueParser of [string(), asyncString]) {
+      for (const mapperThrows of [false, true]) {
+        it(
+          `handles an omitted repetition whose mapper ${
+            mapperThrows ? "throws" : "supplies a value"
+          } in ${valueParser.mode} mode`,
+          async () => {
+            const id = Symbol();
+            const phase2: unknown[] = [];
+            const errors: string[] = [];
+            const context: SourceContext = {
+              id,
+              phase: "two-pass",
+              getAnnotations(request) {
+                if (request?.phase === "phase2") phase2.push(request.parsed);
+                return { [id]: true };
+              },
+            };
+            const repetition = multiple(option("--tag", valueParser));
+            const branch = nonEmpty(map(repetition, (tags) => {
+              if (mapperThrows) {
+                throw new Error("Mapper cannot handle omission.");
+              }
+              return tags[0] ?? "east";
+            }));
+            const parser = conditional(
+              fail<string>(),
+              { config: option("--config", string()) },
+              withDefault(branch, throwingFallback),
+            );
+            await assert.rejects(
+              async () =>
+                await runWith(parser, "test", [context], {
+                  args: [],
+                  aboveError: "none",
+                  stderr: (line) => errors.push(line),
+                }),
+              RunParserError,
+            );
+            assert.deepEqual(
+              phase2,
+              mapperThrows ? [] : [[undefined, "east"]],
+            );
+            assert.ok(errors.some((line) => line.includes(fallbackError)));
+          },
+        );
+      }
     }
 
     it("keeps the default for an unstarted grouped zero-minimum repetition", async () => {
