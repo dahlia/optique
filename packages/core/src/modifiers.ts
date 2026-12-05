@@ -74,19 +74,44 @@ import type { DeferredMap, ValueParserResult } from "./valueparser.ts";
 // for larger states; spread first preserves custom iteration and dense arrays.
 const MULTIPLE_NATIVE_APPEND_THRESHOLD = 256;
 
-// A map() over a grouped zero-minimum repetition can identify a repetition
-// for seed extraction without changing how ordinary completion handles omission.
-type RepetitionOmission = "canOmit" | "requiresMatch" | "seedOnly";
-const repetitionOmission = new WeakMap<object, RepetitionOmission>();
+// Ordinary omission and seed extraction use separate evidence. For seed
+// extraction, follow the current completion chain so a custom replacement can
+// still supply a value from an unstarted state.
+const completesOmittedRepetition = new WeakSet<object>();
+type CompletionParser = { readonly complete: unknown };
+const repetitionSeedSources = new WeakMap<CompletionParser, {
+  readonly complete: unknown;
+  readonly requiresMatch: boolean;
+  readonly inner?: CompletionParser;
+}>();
 
-function getSeedRepetitionOmission(parser: { readonly complete: unknown }) {
-  let current: typeof parser | undefined = parser;
+function registerRepetitionSeedSource(
+  parser: CompletionParser,
+  requiresMatch: boolean,
+  inner?: CompletionParser,
+): void {
+  repetitionSeedSources.set(parser, {
+    complete: parser.complete,
+    requiresMatch,
+    inner,
+  });
+}
+
+function requiresMatchForSeed(parser: CompletionParser): boolean {
+  let current: CompletionParser | undefined = parser;
+  let requiresMatch = false;
   while (current != null) {
-    const omission = repetitionOmission.get(current);
-    if (omission != null) return omission;
-    current = getKnownCompletionDelegate(current);
+    const source = repetitionSeedSources.get(current);
+    if (source == null) {
+      current = getKnownCompletionDelegate(current);
+      continue;
+    }
+    if (source.complete !== current.complete) return false;
+    requiresMatch ||= source.requiresMatch;
+    if (source.inner == null) return requiresMatch;
+    current = source.inner;
   }
-  return undefined;
+  return false;
 }
 
 function isTerminalMultipleItemState(state: unknown): boolean {
@@ -1190,7 +1215,7 @@ export function withDefault<
       }
     }
     if (
-      repetitionOmission.get(parser) === "canOmit" &&
+      completesOmittedRepetition.has(parser) &&
       (isAnnotationWrappedInitialState(state) ||
         isAnnotationOnlyObjectState(state))
     ) {
@@ -1303,7 +1328,7 @@ export function withDefault<
       if (
         isInjectedAnnotationWrapper(state) &&
         isAnnotationWrappedInitialState(state) &&
-        getSeedRepetitionOmission(parser) === "requiresMatch" &&
+        requiresMatchForSeed(parser) &&
         getCompletionKind(state) === "default"
       ) {
         return wrapForMode(parser.mode, null);
@@ -1810,15 +1835,10 @@ export function map<M extends Mode, T, U, TState>(
     },
   } as Parser<M, U, TState>;
   defineParseLanes(mappedParser, getOwnParseLanes(parser));
-  const omission = repetitionOmission.get(parser);
-  const seedOmission = omission ?? getSeedRepetitionOmission(parser);
-  if (seedOmission != null) {
-    repetitionOmission.set(
-      mappedParser,
-      omission ??
-        (seedOmission === "requiresMatch" ? seedOmission : "seedOnly"),
-    );
+  if (completesOmittedRepetition.has(parser)) {
+    completesOmittedRepetition.add(mappedParser);
   }
+  registerRepetitionSeedSource(mappedParser, false, parser);
   // map() keeps the inner state unchanged, so preserve its annotation and
   // source traits even though output-dependent hooks are stripped below.
   defineTraits(mappedParser, getTraits(parser));
@@ -3154,7 +3174,8 @@ export function multiple<M extends Mode, TValue, TState>(
       ? undefined
       : getPassThroughPriority(parser, item.state, token);
   });
-  repetitionOmission.set(resultParser, min === 0 ? "canOmit" : "requiresMatch");
+  if (min === 0) completesOmittedRepetition.add(resultParser);
+  registerRepetitionSeedSource(resultParser, min > 0);
   return resultParser;
 }
 
@@ -3335,8 +3356,6 @@ export function nonEmpty<M extends Mode, T, TState>(
     [parser],
     (state, token) => getPassThroughPriority(parser, state, token),
   );
-  if (getSeedRepetitionOmission(parser) != null) {
-    repetitionOmission.set(nonEmptyParser, "requiresMatch");
-  }
+  registerRepetitionSeedSource(nonEmptyParser, true, parser);
   return nonEmptyParser;
 }

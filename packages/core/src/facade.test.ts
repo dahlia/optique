@@ -11304,6 +11304,53 @@ describe("branch coverage: facade.ts edge cases", () => {
       });
     }
 
+    for (const wrapper of ["direct", "group", "map", "nonEmpty"] as const) {
+      it(`preserves a custom repetition seed through ${wrapper}`, () => {
+        const id = Symbol();
+        const phase2: unknown[] = [];
+        const context: SourceContext = {
+          id,
+          phase: "two-pass",
+          getAnnotations(request) {
+            if (request?.phase === "phase2") phase2.push(request.parsed);
+            return { [id]: "east" };
+          },
+        };
+        const repetition = multiple(option("--tag", string()), {
+          min: wrapper === "nonEmpty" ? 0 : 1,
+        });
+        let branch = wrapper === "direct"
+          ? repetition
+          : group("Tags", repetition);
+        if (wrapper === "map") branch = map(branch, (tags) => tags);
+        if (wrapper === "nonEmpty") branch = nonEmpty(branch);
+
+        const complete = repetition.complete;
+        repetition.complete = (state, exec) => {
+          const value = getAnnotations(state)?.[id];
+          return typeof value === "string"
+            ? { success: true, value: [value] }
+            : complete(state, exec);
+        };
+
+        const parser = conditional(
+          fail<string>(),
+          { config: option("--config", string()) },
+          withDefault(branch, throwingFallback),
+        );
+        assert.throws(
+          () =>
+            runWithSync(parser, "test", [context], {
+              args: [],
+              aboveError: "none",
+              stderr() {},
+            }),
+          RunParserError,
+        );
+        assert.deepEqual(phase2, [[undefined, ["east"]]]);
+      });
+    }
+
     it("keeps the default for an unstarted grouped zero-minimum repetition", async () => {
       const expected = { success: true, value: ["fallback"] };
       for (const valueParser of [string(), asyncString]) {
