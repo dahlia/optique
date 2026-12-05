@@ -126,7 +126,13 @@ function getOmittedRepetitionSeedPolicy(
 function filterEmptyMappedSeed<T>(
   seed: Phase2Seed<T> | null,
 ): Phase2Seed<T> | null {
-  return Array.isArray(seed?.value) && seed.value.length === 0 ? null : seed;
+  const value = seed?.value;
+  // A zero-length array may still carry mapped data in a property.
+  return Array.isArray(value) && value.length === 0 &&
+      Object.getPrototypeOf(value) === Array.prototype &&
+      Reflect.ownKeys(value).length === 1
+    ? null
+    : seed;
 }
 
 function isTerminalMultipleItemState(state: unknown): boolean {

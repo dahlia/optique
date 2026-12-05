@@ -11362,12 +11362,30 @@ describe("branch coverage: facade.ts edge cases", () => {
       });
     }
 
+    const mappedOmissionCases = [
+      {
+        label: "supplies a value",
+        transform: (tags: readonly string[]) => tags[0] ?? "east",
+        seed: "east",
+      },
+      {
+        label: "supplies an array with a named property",
+        transform: (tags: readonly string[]) =>
+          Object.assign([...tags], { region: "east" }),
+        seed: Object.assign([], { region: "east" }),
+      },
+      {
+        label: "throws",
+        transform: () => {
+          throw new Error("Mapper cannot handle omission.");
+        },
+        seed: undefined,
+      },
+    ];
     for (const valueParser of [string(), asyncString]) {
-      for (const mapperThrows of [false, true]) {
+      for (const { label, transform, seed } of mappedOmissionCases) {
         it(
-          `handles an omitted repetition whose mapper ${
-            mapperThrows ? "throws" : "supplies a value"
-          } in ${valueParser.mode} mode`,
+          `handles an omitted repetition whose mapper ${label} in ${valueParser.mode} mode`,
           async () => {
             const id = Symbol();
             const phase2: unknown[] = [];
@@ -11381,12 +11399,7 @@ describe("branch coverage: facade.ts edge cases", () => {
               },
             };
             const repetition = multiple(option("--tag", valueParser));
-            const branch = nonEmpty(map(repetition, (tags) => {
-              if (mapperThrows) {
-                throw new Error("Mapper cannot handle omission.");
-              }
-              return tags[0] ?? "east";
-            }));
+            const branch = nonEmpty(map(repetition, (tags) => transform(tags)));
             const parser = conditional(
               fail<string>(),
               { config: option("--config", string()) },
@@ -11403,7 +11416,7 @@ describe("branch coverage: facade.ts edge cases", () => {
             );
             assert.deepEqual(
               phase2,
-              mapperThrows ? [] : [[undefined, "east"]],
+              seed === undefined ? [] : [[undefined, seed]],
             );
             assert.ok(errors.some((line) => line.includes(fallbackError)));
           },
