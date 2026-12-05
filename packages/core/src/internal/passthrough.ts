@@ -337,6 +337,11 @@ export function combineOptionMatches(
 }
 
 const knownCompletionKey = Symbol("knownCompletion");
+const completionDelegates = new WeakMap<object, {
+  readonly complete: unknown;
+  readonly inner: { readonly complete: unknown };
+}>();
+
 interface KnownCompletion<TState> {
   readonly complete: unknown;
   readonly value: (state: TState) => { readonly value: unknown } | undefined;
@@ -400,4 +405,20 @@ export function delegateKnownCompletion<TState>(
     } satisfies KnownCompletion<TState>,
     enumerable: true,
   });
+  completionDelegates.set(wrapper, { complete: wrapper.complete, inner });
+}
+
+/**
+ * Finds the child of an unchanged, state-preserving completion wrapper.
+ * @param parser The exact parser object registered for delegation.
+ * @returns The child parser, if completion still delegates to it.
+ * @internal
+ */
+export function getKnownCompletionDelegate(
+  parser: { readonly complete: unknown },
+): { readonly complete: unknown } | undefined {
+  const delegation = completionDelegates.get(parser);
+  return delegation != null && delegation.complete === parser.complete
+    ? delegation.inner
+    : undefined;
 }
