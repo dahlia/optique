@@ -10,6 +10,11 @@ To be released.
 
 ### @optique/core
 
+ -  Fixed two-pass parsing when `withDefault()` wraps a required repetition
+    in a `conditional()` default branch.  If the fallback throws and no
+    usable partial value is available, the runner reports the fallback
+    error and skips the second context call, including when the repetition
+    is wrapped in `group()`.  [[#1141], [#1146]]
  -  Fixed `withDefault(multiple(...), fallback)` to return an empty array when
     a repeatable option is omitted and `min` is zero, including inside
     `object()` and when the input contains only `--`.  To use the fallback when
@@ -17,7 +22,9 @@ To be released.
     [[#1140], [#1142]]
 
 [#1140]: https://github.com/dahlia/optique/issues/1140
+[#1141]: https://github.com/dahlia/optique/issues/1141
 [#1142]: https://github.com/dahlia/optique/pull/1142
+[#1146]: https://github.com/dahlia/optique/pull/1146
 
 
 Version 1.0.16
