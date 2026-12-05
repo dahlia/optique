@@ -6,4 +6,5 @@ links:
  -  Fixed two-pass parsing when `withDefault()` wraps a required repetition
     in a `conditional()` default branch.  If the fallback throws and no
     usable partial value is available, the runner reports the fallback
-    error and skips the second context call.  [[#1141], [#1146]]
+    error and skips the second context call, including when the repetition
+    is wrapped in `group()`.  [[#1141], [#1146]]

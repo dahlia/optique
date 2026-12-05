@@ -11177,12 +11177,21 @@ describe("branch coverage: facade.ts edge cases", () => {
   });
 
   describe("two-pass conditional defaults", () => {
+    type Grouping =
+      | "none"
+      | "outer"
+      | "nested"
+      | "inner"
+      | "mapped"
+      | "innerMapped";
+
     function fixture<M extends "sync" | "async">(
       valueParser: ValueParser<M, string>,
       kind: "multiple" | "nonEmpty" | "dependency",
       fallback: () => readonly string[],
       annotated = true,
       args: readonly string[] = [],
+      grouping: Grouping = "none",
     ) {
       const id = Symbol();
       const phase2: unknown[] = [];
@@ -11199,9 +11208,25 @@ describe("branch coverage: facade.ts edge cases", () => {
         "--tag",
         kind === "dependency" ? dependency(valueParser) : valueParser,
       );
-      const branch = kind === "nonEmpty"
-        ? nonEmpty(multiple(tag))
-        : multiple(tag, { min: 1 });
+      const repetition = multiple(tag, { min: kind === "nonEmpty" ? 0 : 1 });
+      let branch = kind === "nonEmpty" ? nonEmpty(repetition) : repetition;
+      switch (grouping) {
+        case "outer":
+          branch = group("Tags", branch);
+          break;
+        case "nested":
+          branch = group("Outer", group("Tags", branch));
+          break;
+        case "inner":
+          branch = nonEmpty(group("Tags", repetition));
+          break;
+        case "mapped":
+          branch = map(group("Tags", branch), (tags) => tags);
+          break;
+        case "innerMapped":
+          branch = nonEmpty(map(group("Tags", repetition), (tags) => tags));
+          break;
+      }
       const parser = conditional(
         fail<string>(),
         { config: option("--config", string()) },
@@ -11279,12 +11304,44 @@ describe("branch coverage: facade.ts edge cases", () => {
       });
     }
 
-    for (const kind of ["multiple", "nonEmpty", "dependency"] as const) {
-      it(`reports a failed ${kind} default without phase two in sync mode`, () => {
+    it("keeps the default for an unstarted grouped zero-minimum repetition", async () => {
+      const expected = { success: true, value: ["fallback"] };
+      for (const valueParser of [string(), asyncString]) {
+        const grouped = group("Tags", multiple(option("--tag", valueParser)));
+        assert.deepEqual(
+          await withDefault(grouped, ["fallback"]).complete(undefined),
+          expected,
+        );
+        assert.deepEqual(
+          await withDefault(map(grouped, (tags) => tags), ["fallback"])
+            .complete(undefined),
+          expected,
+        );
+      }
+    });
+
+    const cases = [
+      ["multiple", "none"],
+      ["nonEmpty", "none"],
+      ["dependency", "none"],
+      ["multiple", "outer"],
+      ["nonEmpty", "outer"],
+      ["nonEmpty", "nested"],
+      ["nonEmpty", "inner"],
+      ["multiple", "mapped"],
+      ["nonEmpty", "innerMapped"],
+      ["dependency", "outer"],
+    ] as const;
+    for (const [kind, grouping] of cases) {
+      const scenario = grouping === "none" ? kind : `${kind} (${grouping})`;
+      it(`reports a failed ${scenario} default without phase two in sync mode`, () => {
         const { parser, context, options, phase2, errors } = fixture(
           string(),
           kind,
           throwingFallback,
+          true,
+          [],
+          grouping,
         );
         assert.throws(
           () => runWithSync(parser, "test", [context], options),
@@ -11294,11 +11351,14 @@ describe("branch coverage: facade.ts edge cases", () => {
         assert.deepEqual(phase2, []);
       });
 
-      it(`reports a failed ${kind} default without phase two in async mode`, async () => {
+      it(`reports a failed ${scenario} default without phase two in async mode`, async () => {
         const { parser, context, options, phase2, errors } = fixture(
           asyncString,
           kind,
           throwingFallback,
+          true,
+          [],
+          grouping,
         );
         assert.equal(parser.mode, "async");
         await assert.rejects(
@@ -11309,7 +11369,7 @@ describe("branch coverage: facade.ts edge cases", () => {
         assert.deepEqual(phase2, []);
       });
 
-      it(`preserves usable ${kind} defaults and consumed values`, async () => {
+      it(`preserves usable ${scenario} defaults and consumed values`, async () => {
         for (const args of [[], ["--tag", "actual"]]) {
           const fallback = args.length === 0
             ? () => ["latest"]
@@ -11317,7 +11377,7 @@ describe("branch coverage: facade.ts edge cases", () => {
           const expected = [undefined, [
             args.length === 0 ? "latest" : "actual",
           ]];
-          const sync = fixture(string(), kind, fallback, true, args);
+          const sync = fixture(string(), kind, fallback, true, args, grouping);
           assert.deepEqual(
             runWithSync(sync.parser, "test", [sync.context], sync.options),
             expected,
@@ -11329,6 +11389,7 @@ describe("branch coverage: facade.ts edge cases", () => {
             fallback,
             true,
             args,
+            grouping,
           );
           assert.deepEqual(
             await runWith(
@@ -11343,12 +11404,14 @@ describe("branch coverage: facade.ts edge cases", () => {
         }
       });
 
-      it(`reports an unannotated ${kind} fallback error`, () => {
+      it(`reports an unannotated ${scenario} fallback error`, () => {
         const { parser, context, options, phase2, errors } = fixture(
           string(),
           kind,
           throwingFallback,
           false,
+          [],
+          grouping,
         );
         assert.throws(
           () => runWithSync(parser, "test", [context], options),

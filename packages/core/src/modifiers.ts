@@ -10,6 +10,7 @@ import {
   defineOptionMatch,
   definePassThroughPriority,
   getKnownCompletion,
+  getKnownCompletionDelegate,
   getOptionMatch,
   getPassThroughPriority,
 } from "./internal/passthrough.ts";
@@ -73,9 +74,20 @@ import type { DeferredMap, ValueParserResult } from "./valueparser.ts";
 // for larger states; spread first preserves custom iteration and dense arrays.
 const MULTIPLE_NATIVE_APPEND_THRESHOLD = 256;
 
-// Track whether a repetition can complete without a recorded match.
-// Only wrappers that understand the inner state carry this behavior forward.
-const repetitionOmission = new WeakMap<object, "canOmit" | "requiresMatch">();
+// A map() over a grouped zero-minimum repetition can identify a repetition
+// for seed extraction without changing how ordinary completion handles omission.
+type RepetitionOmission = "canOmit" | "requiresMatch" | "seedOnly";
+const repetitionOmission = new WeakMap<object, RepetitionOmission>();
+
+function getSeedRepetitionOmission(parser: { readonly complete: unknown }) {
+  let current: typeof parser | undefined = parser;
+  while (current != null) {
+    const omission = repetitionOmission.get(current);
+    if (omission != null) return omission;
+    current = getKnownCompletionDelegate(current);
+  }
+  return undefined;
+}
 
 function isTerminalMultipleItemState(state: unknown): boolean {
   const unwrapped = unwrapMultipleItemState(state).value;
@@ -1291,7 +1303,7 @@ export function withDefault<
       if (
         isInjectedAnnotationWrapper(state) &&
         isAnnotationWrappedInitialState(state) &&
-        repetitionOmission.get(parser) === "requiresMatch" &&
+        getSeedRepetitionOmission(parser) === "requiresMatch" &&
         getCompletionKind(state) === "default"
       ) {
         return wrapForMode(parser.mode, null);
@@ -1799,7 +1811,14 @@ export function map<M extends Mode, T, U, TState>(
   } as Parser<M, U, TState>;
   defineParseLanes(mappedParser, getOwnParseLanes(parser));
   const omission = repetitionOmission.get(parser);
-  if (omission != null) repetitionOmission.set(mappedParser, omission);
+  const seedOmission = omission ?? getSeedRepetitionOmission(parser);
+  if (seedOmission != null) {
+    repetitionOmission.set(
+      mappedParser,
+      omission ??
+        (seedOmission === "requiresMatch" ? seedOmission : "seedOnly"),
+    );
+  }
   // map() keeps the inner state unchanged, so preserve its annotation and
   // source traits even though output-dependent hooks are stripped below.
   defineTraits(mappedParser, getTraits(parser));
@@ -3316,7 +3335,7 @@ export function nonEmpty<M extends Mode, T, TState>(
     [parser],
     (state, token) => getPassThroughPriority(parser, state, token),
   );
-  if (repetitionOmission.has(parser)) {
+  if (getSeedRepetitionOmission(parser) != null) {
     repetitionOmission.set(nonEmptyParser, "requiresMatch");
   }
   return nonEmptyParser;
