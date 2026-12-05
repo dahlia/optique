@@ -73,9 +73,9 @@ import type { DeferredMap, ValueParserResult } from "./valueparser.ts";
 // for larger states; spread first preserves custom iteration and dense arrays.
 const MULTIPLE_NATIVE_APPEND_THRESHOLD = 256;
 
-// These parsers can complete an omitted repetition without a recorded match.
-// Track them privately so only wrappers that preserve this behavior opt in.
-const completesOmittedRepetition = new WeakSet<object>();
+// Track whether a repetition can complete without a recorded match.
+// Only wrappers that understand the inner state carry this behavior forward.
+const repetitionOmission = new WeakMap<object, "canOmit" | "requiresMatch">();
 
 function isTerminalMultipleItemState(state: unknown): boolean {
   const unwrapped = unwrapMultipleItemState(state).value;
@@ -1169,6 +1169,24 @@ export function withDefault<
 ): Parser<M, TValue | TDefault, [TState] | undefined> {
   // Cast to sync for implementation
   const syncParser = parser as Parser<"sync", TValue, TState>;
+  function getCompletionKind(state: [TState] | undefined) {
+    if (Array.isArray(state)) return "inner";
+    if (state != null && typeof state === "object") {
+      if (typeof parser.shouldDeferCompletion === "function") return "defer";
+      if (parser[unmatchedNonCliDependencySourceStateMarker] === true) {
+        return "source";
+      }
+    }
+    if (
+      repetitionOmission.get(parser) === "canOmit" &&
+      (isAnnotationWrappedInitialState(state) ||
+        isAnnotationOnlyObjectState(state))
+    ) {
+      return "omittedRepetition";
+    }
+    return "default";
+  }
+
   const getDocDefaultValue = (
     upperDefaultValue?: TValue | TDefault,
   ): TValue | undefined => {
@@ -1268,6 +1286,16 @@ export function withDefault<
       state: [TState] | undefined,
       exec?: ExecutionContext,
     ) {
+      // A boxed unstarted state has no repetition items to recover. Let
+      // normal completion report the outer default's value or failure.
+      if (
+        isInjectedAnnotationWrapper(state) &&
+        isAnnotationWrappedInitialState(state) &&
+        repetitionOmission.get(parser) === "requiresMatch" &&
+        getCompletionKind(state) === "default"
+      ) {
+        return wrapForMode(parser.mode, null);
+      }
       return extractOptionalLikePhase2Seed(parser, state, exec);
     },
     parse(context: ParserContext<[TState] | undefined>) {
@@ -1298,18 +1326,12 @@ export function withDefault<
         return raw;
       }
 
-      const omittedRepetition = completesOmittedRepetition.has(parser) &&
-        (isAnnotationWrappedInitialState(state) ||
-          isAnnotationOnlyObjectState(state));
-      if (!Array.isArray(state)) {
+      const completionKind = getCompletionKind(state);
+      if (completionKind !== "inner") {
         // Case: Inner parser has completion deferral hook (e.g.,
         // withDefault(bindConfig(...), val)). Delegate to inner parser so
         // it can resolve from config during phase-two completion.
-        if (
-          typeof parser.shouldDeferCompletion === "function" &&
-          state != null &&
-          typeof state === "object"
-        ) {
+        if (completionKind === "defer") {
           const innerState = normalizeOptionalLikeInnerState(
             state,
             parser.initialState,
@@ -1345,11 +1367,7 @@ export function withDefault<
         // runWithAsync always inject annotations onto the outer
         // state, so a reachable source-resolvable state is always an
         // annotation wrapper (a non-null object).
-        if (
-          parser[unmatchedNonCliDependencySourceStateMarker] === true &&
-          state != null &&
-          typeof state === "object"
-        ) {
+        if (completionKind === "source") {
           const innerState = normalizeOptionalLikeInnerState(
             state,
             parser.initialState,
@@ -1397,7 +1415,7 @@ export function withDefault<
             handleInnerResult,
           );
         }
-        if (!omittedRepetition) {
+        if (completionKind === "default") {
           try {
             const value = evaluateDefault();
             return { success: true, value };
@@ -1413,7 +1431,7 @@ export function withDefault<
       }
       // An omitted object field or a lone "--" can leave the wrapper
       // unstarted even though the repetition can complete with zero items.
-      const innerElement = omittedRepetition
+      const innerElement = completionKind === "omittedRepetition"
         ? getDelegatedAnnotationState(state, parser.initialState)
         : normalizeOptionalLikeInnerState(state, parser.initialState, parser);
       return dispatchByMode(
@@ -1780,9 +1798,8 @@ export function map<M extends Mode, T, U, TState>(
     },
   } as Parser<M, U, TState>;
   defineParseLanes(mappedParser, getOwnParseLanes(parser));
-  if (completesOmittedRepetition.has(parser)) {
-    completesOmittedRepetition.add(mappedParser);
-  }
+  const omission = repetitionOmission.get(parser);
+  if (omission != null) repetitionOmission.set(mappedParser, omission);
   // map() keeps the inner state unchanged, so preserve its annotation and
   // source traits even though output-dependent hooks are stripped below.
   defineTraits(mappedParser, getTraits(parser));
@@ -3118,7 +3135,7 @@ export function multiple<M extends Mode, TValue, TState>(
       ? undefined
       : getPassThroughPriority(parser, item.state, token);
   });
-  if (min === 0) completesOmittedRepetition.add(resultParser);
+  repetitionOmission.set(resultParser, min === 0 ? "canOmit" : "requiresMatch");
   return resultParser;
 }
 
@@ -3299,5 +3316,8 @@ export function nonEmpty<M extends Mode, T, TState>(
     [parser],
     (state, token) => getPassThroughPriority(parser, state, token),
   );
+  if (repetitionOmission.has(parser)) {
+    repetitionOmission.set(nonEmptyParser, "requiresMatch");
+  }
   return nonEmptyParser;
 }

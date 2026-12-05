@@ -14,6 +14,7 @@ import type {
   SourceContextPhase2Request,
   SourceContextRequest,
 } from "@optique/core/context";
+import { dependency } from "@optique/core/dependency";
 import type { DocSection } from "@optique/core/doc";
 import { defineInheritedAnnotationParser } from "./internal/parser.ts";
 import type { ExecutionContext, Parser } from "@optique/core/parser";
@@ -11173,6 +11174,190 @@ describe("branch coverage: facade.ts edge cases", () => {
       config: "optique.json",
       token: "token:optique.json",
     });
+  });
+
+  describe("two-pass conditional defaults", () => {
+    function fixture<M extends "sync" | "async">(
+      valueParser: ValueParser<M, string>,
+      kind: "multiple" | "nonEmpty" | "dependency",
+      fallback: () => readonly string[],
+      annotated = true,
+      args: readonly string[] = [],
+    ) {
+      const id = Symbol();
+      const phase2: unknown[] = [];
+      const errors: string[] = [];
+      const context: SourceContext = {
+        id,
+        phase: "two-pass",
+        getAnnotations(request) {
+          if (request?.phase === "phase2") phase2.push(request.parsed);
+          return annotated ? { [id]: true } : {};
+        },
+      };
+      const tag = option(
+        "--tag",
+        kind === "dependency" ? dependency(valueParser) : valueParser,
+      );
+      const branch = kind === "nonEmpty"
+        ? nonEmpty(multiple(tag))
+        : multiple(tag, { min: 1 });
+      const parser = conditional(
+        fail<string>(),
+        { config: option("--config", string()) },
+        withDefault(branch, fallback),
+      );
+      const options = {
+        args,
+        aboveError: "none" as const,
+        stderr: (line: string) => errors.push(line),
+      };
+      return { parser, context, options, phase2, errors };
+    }
+
+    const fallbackError = "Configured fallback is unavailable.";
+    function throwingFallback(): never {
+      throw new Error(fallbackError);
+    }
+
+    const asyncString: ValueParser<"async", string> = {
+      mode: "async",
+      metavar: "STRING",
+      placeholder: "",
+      parse: (value) => Promise.resolve({ success: true, value }),
+      format: (value) => value,
+    };
+
+    for (const grouped of [false, true]) {
+      it(`preserves an annotation-backed seed from a ${grouped ? "grouped" : "direct"} dependency source`, () => {
+        const id = Symbol();
+        const phase2: unknown[] = [];
+        const missing = fail<string>();
+        const source: Parser<"sync", string, undefined> = {
+          ...missing,
+          dependencyMetadata: {
+            source: {
+              kind: "source",
+              sourceId: Symbol(),
+              preservesSourceValue: true,
+              extractSourceValue: () => undefined,
+            },
+          },
+          complete(state) {
+            const value = getAnnotations(state)?.[id];
+            return typeof value === "string"
+              ? { success: true, value }
+              : missing.complete(state);
+          },
+        };
+        const context: SourceContext = {
+          id,
+          phase: "two-pass",
+          getAnnotations(request) {
+            if (request?.phase === "phase2") phase2.push(request.parsed);
+            return { [id]: "east" };
+          },
+        };
+        const parser = conditional(
+          fail<string>(),
+          { config: option("--config", string()) },
+          withDefault(
+            grouped ? group("Region", source) : source,
+            throwingFallback,
+          ),
+        );
+        assert.throws(
+          () =>
+            runWithSync(parser, "test", [context], {
+              args: [],
+              aboveError: "none",
+              stderr() {},
+            }),
+          RunParserError,
+        );
+        assert.deepEqual(phase2, [[undefined, "east"]]);
+      });
+    }
+
+    for (const kind of ["multiple", "nonEmpty", "dependency"] as const) {
+      it(`reports a failed ${kind} default without phase two in sync mode`, () => {
+        const { parser, context, options, phase2, errors } = fixture(
+          string(),
+          kind,
+          throwingFallback,
+        );
+        assert.throws(
+          () => runWithSync(parser, "test", [context], options),
+          RunParserError,
+        );
+        assert.match(errors.join("\n"), /Configured fallback is unavailable/);
+        assert.deepEqual(phase2, []);
+      });
+
+      it(`reports a failed ${kind} default without phase two in async mode`, async () => {
+        const { parser, context, options, phase2, errors } = fixture(
+          asyncString,
+          kind,
+          throwingFallback,
+        );
+        assert.equal(parser.mode, "async");
+        await assert.rejects(
+          () => runWith(parser, "test", [context], options),
+          RunParserError,
+        );
+        assert.match(errors.join("\n"), /Configured fallback is unavailable/);
+        assert.deepEqual(phase2, []);
+      });
+
+      it(`preserves usable ${kind} defaults and consumed values`, async () => {
+        for (const args of [[], ["--tag", "actual"]]) {
+          const fallback = args.length === 0
+            ? () => ["latest"]
+            : throwingFallback;
+          const expected = [undefined, [
+            args.length === 0 ? "latest" : "actual",
+          ]];
+          const sync = fixture(string(), kind, fallback, true, args);
+          assert.deepEqual(
+            runWithSync(sync.parser, "test", [sync.context], sync.options),
+            expected,
+          );
+          assert.deepEqual(sync.phase2, [expected]);
+          const asyncFixture = fixture(
+            asyncString,
+            kind,
+            fallback,
+            true,
+            args,
+          );
+          assert.deepEqual(
+            await runWith(
+              asyncFixture.parser,
+              "test",
+              [asyncFixture.context],
+              asyncFixture.options,
+            ),
+            expected,
+          );
+          assert.deepEqual(asyncFixture.phase2, [expected]);
+        }
+      });
+
+      it(`reports an unannotated ${kind} fallback error`, () => {
+        const { parser, context, options, phase2, errors } = fixture(
+          string(),
+          kind,
+          throwingFallback,
+          false,
+        );
+        assert.throws(
+          () => runWithSync(parser, "test", [context], options),
+          RunParserError,
+        );
+        assert.match(errors.join("\n"), /Configured fallback is unavailable/);
+        assert.deepEqual(phase2, []);
+      });
+    }
   });
 
   it("runWithSync: phase two preserves nonEmpty() seed hooks", () => {
