@@ -1274,6 +1274,14 @@ describe("formatMessage - whitespace-only text terms", () => {
 });
 
 describe("formatMessage - whitespace at automatic wraps", () => {
+  it("should not count the separator after a word toward maxWidth", () => {
+    const msg = message`Show hidden entries`;
+
+    for (const maxWidth of [12, 11]) {
+      assert.equal(formatMessage(msg, { maxWidth }), "Show hidden\nentries");
+    }
+  });
+
   it("should drop a text term's leading space when it wraps", () => {
     const msg: Message = [
       text("Enable or disable highlighting"),
@@ -1281,7 +1289,7 @@ describe("formatMessage - whitespace at automatic wraps", () => {
     ];
     assert.equal(
       formatMessage(msg, { maxWidth: 20 }),
-      "Enable or disable \nhighlighting\n(default: auto)",
+      "Enable or disable\nhighlighting\n(default: auto)",
     );
   });
 
@@ -1403,11 +1411,11 @@ describe("formatMessage - whitespace at automatic wraps", () => {
   it("should keep leading whitespace placed by the caller", () => {
     assert.equal(
       formatMessage([text("  indented text here")], { maxWidth: 10 }),
-      "  indented \ntext here",
+      "  indented\ntext here",
     );
     assert.equal(
       formatMessage([text("first\n\n  second line")], { maxWidth: 8 }),
-      "first\n\n  second \nline",
+      "first\n\n  second\nline",
     );
     assert.equal(
       formatMessage([text("a"), lineBreak(), text("  bb"), text(" cc")], {
@@ -1425,7 +1433,7 @@ describe("formatMessage - whitespace at automatic wraps", () => {
     ];
     assert.equal(
       formatMessage(msg, { colors: true, maxWidth: 13 }),
-      "Use \x1b[3m`--color`\x1b[0m\nto enable \nhighlighting",
+      "Use \x1b[3m`--color`\x1b[0m\nto enable\nhighlighting",
     );
   });
 

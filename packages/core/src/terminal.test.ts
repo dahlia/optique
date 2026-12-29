@@ -51,7 +51,7 @@ describe("terminal themes", () => {
   it("should account for initial width without adding padding", () => {
     assert.equal(
       formatMessage(message`one two`, { maxWidth: 7, initialWidth: 3 }),
-      "one \ntwo",
+      "one\ntwo",
     );
     assert.throws(
       () => formatMessage(message`x`, { initialWidth: -1 }),
