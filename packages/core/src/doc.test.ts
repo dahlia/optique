@@ -2104,7 +2104,7 @@ describe("formatDocPage", () => {
       );
       assert.equal(
         result,
-        "\n  --color                     Enable or disable \n" +
+        "\n  --color                     Enable or disable\n" +
           "                              syntax highlighting\n" +
           "                              (default: auto)\n",
       );

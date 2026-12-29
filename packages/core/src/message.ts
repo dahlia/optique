@@ -655,7 +655,7 @@ function renderMessage(
   const useQuotes = options.quotes ?? true;
 
   function* stream(): Generator<TerminalToken> {
-    const wordPattern = /\s*\S+\s*/g;
+    const wordPattern = /\s*\S+|\s+$/g;
     let prevWasLineBreak = false;
     for (const term of msg) {
       // Capture and reset before processing each term so non-text terms
